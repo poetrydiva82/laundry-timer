@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="description" content="See who’s using each appliance, follow household countdowns and know when a cycle is ready.">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/app.css">
+  <title>Laundry Timer</title>
+  <meta name="apple-mobile-web-app-title" content="Laundry Timer">
+  <meta property="og:title" content="Laundry Timer">
+  <script src="/alerts.js" defer></script>
+  <script src="/history.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><div class="container bar">
+    <h1><img src="/icon.svg" width="40" height="40" alt="">Laundry Timer</h1>
+    <button id="member" class="member" aria-haspopup="dialog">Household</button>
+  </div></header>
+  <main class="container">
+    <div id="warning" class="message error" role="alert" hidden></div>
+    <div id="joinNotice" class="house-banner" hidden>
+      <div><strong>This phone only</strong><p class="detail">Use your invitation to see everyone’s timers.</p></div>
+      <button id="joinHousehold" class="soft">Join household</button>
+    </div>
+    <div id="boardNotice" class="house-status" hidden>
+      <div class="row">
+        <strong id="boardState" role="status">Checking household timers…</strong>
+        <button id="reloadBoard" class="outline" aria-label="Refresh household timers">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>Refresh
+        </button>
+      </div>
+      <button class="soft" id="boardAlerts" hidden>Enable alerts</button>
+      <p class="detail" id="boardNote" hidden></p>
+    </div>
+    <div id="status"></div>
+    <section id="available" aria-labelledby="new-title">
+      <div class="section-bar">
+        <h2 id="new-title">Start a timer</h2>
+        <button id="scan" class="outline" aria-haspopup="dialog">Scan QR</button>
+      </div>
+      <div id="choices" class="grid"></div>
+    </section>
+    <section class="preferences">
+      <button id="historyButton" class="settings" aria-haspopup="dialog">
+        <span class="bell history-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v6l3 2"/></svg></span>
+        <span><strong>Timer history</strong><span id="historySummary" class="detail">See past timers or join your household</span></span>
+        <span class="view-history">View</span>
+      </button>
+      <button id="notifications" class="settings" aria-haspopup="dialog">
+        <span class="bell" id="bell"></span>
+        <span><strong>Notifications</strong><span class="detail" id="noticeSummary">Check alerts on this phone</span></span>
+        <span id="manage">Settings</span>
+      </button>
+    </section>
+    <footer id="privacyNote">Timers and your name are saved on this phone.</footer>
+  </main>
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="modal-bar"><h2 id="modal-title"></h2><button id="close" aria-label="Close"></button></div>
+    <div id="content"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <noscript>Enable JavaScript to use Laundry Timer.</noscript>
+</body>
+</html>
