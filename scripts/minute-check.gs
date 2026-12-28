@@ -21,10 +21,11 @@ function checkTimers() {
     for (const n of notices) {
       const tag = n.id + '-' + n.kind;
       if (!recent.includes(tag)) {
-        if (n.recipients.length !== 4 || MailApp.getRemainingDailyQuota() < 4) break;
+        if (!Array.isArray(n.recipients) || !n.recipients.length) continue;
+        if (MailApp.getRemainingDailyQuota() < n.recipients.length) break;
         const when = Utilities.formatDate(new Date(n.at), 'America/Chicago', 'MMM d, h:mm a z');
         MailApp.sendEmail({
-          to: n.recipients[0], bcc: n.recipients.slice(1).join(','),
+          to: n.recipients[0], bcc: n.recipients.slice(1).join(',') || undefined,
           subject: n.subject, name: 'Laundry Timer',
           body: n.body + '\n' + when + '\n\nHousehold history\nhttps://laundry-timer.example/#/history'
         });

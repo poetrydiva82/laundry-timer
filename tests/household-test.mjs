@@ -18,7 +18,9 @@ export async function testHousehold() {
   const [a,b,c,d]=phones, stranger=phone('Visitor')
   const addresses=phones.map(p=>p.member.toLowerCase()+'@mail.example.test')
   env.HOUSEHOLD_ACCESS=JSON.stringify(Object.fromEntries(phones.map(p=>[p.member,digest(p.code)])))
-  env.HOUSEHOLD_MAILBOXES=JSON.stringify(addresses)
+  env.HOUSEHOLD_MAILBOXES=JSON.stringify(Object.fromEntries(phones.map((p,i)=>[p.member,addresses[i]])))
+  // June stands in for a member whose deployment default is own-timers-only.
+  env.HOUSEHOLD_EMAIL_DEFAULTS=JSON.stringify({June:'own'})
   const numbers=[1,2,3,4].map(i=>'+1202555010'+i)
   const texts=[]
   env.SMSGATE_STORAGE_KEY=randomBytes(32).toString('base64url')
@@ -69,12 +71,12 @@ export async function testHousehold() {
   const clockHeaders={'X-Clock-Project':env.CLOCK_PROJECT,'X-Clock-Key':clockKey}
   const clock=async()=> (await post('clock',{},200,{...clockHeaders,'X-Clock-Mail':'v1'})).data.notices
   const ack=notices=>post('clock',{sent:notices.map(({id,kind})=>({id,kind}))},200,{...clockHeaders,'X-Clock-Mail':'ack'})
-  async function mail(item,kind){
+  async function mail(item,kind,expected=addresses){
     const batch=(await Promise.all([clock(),clock()])).flat()
     assert.equal(batch.length,1)
     assert.equal(batch[0].id,item.id)
     assert.equal(batch[0].kind,kind)
-    assert.deepEqual(batch[0].recipients,addresses)
+    assert.deepEqual(batch[0].recipients,expected)
     assert.deepEqual(await clock(),[])
     await ack(batch)
     await ack(batch)
@@ -92,6 +94,8 @@ export async function testHousehold() {
       const joined=(await home(p,'join',{code:p.code,notify:true})).data
       assert.equal(joined.member,p.member)
       assert.equal(joined.notify,true)
+      assert.deepEqual(joined.members,phones.map(x=>x.member))
+      assert.deepEqual(joined.emailPreference,{mode:p===b?'own':'everyone',sources:[]})
     }
     await home(a,'list',{session:b.session},401)
     const settings={username:'fake-user',password:'fake-test-secret'}
@@ -105,8 +109,15 @@ export async function testHousehold() {
     await drain()
     // The source phone gets a local notification. Only the other three receive household push.
     recipients(b,c,d)
-    await mail(wash,'start')
+    await mail(wash,'start',[addresses[0],addresses[2],addresses[3]])
     await save(a,wash)
+    await home(c,'preferences',{emailPreference:{mode:'none',sources:[]}})
+    await home(d,'preferences',{emailPreference:{mode:'selected',sources:['Owner']}})
+    await home(b,'preferences',{emailPreference:{mode:'selected',sources:['Nobody']}},400)
+    await home(b,'preferences',{emailPreference:{mode:'sometimes'}},400)
+    assert.deepEqual((await list(c)).emailPreference,{mode:'none',sources:[]})
+    assert.deepEqual((await list(d)).emailPreference,{mode:'selected',sources:['Owner']})
+    assert.equal((await list(b)).notify,true,'Email preference change must not alter push preference')
     await home(c,'empty',{id:wash.id},409)
     const longer={...wash,revision:2,due:wash.due+300000}
     await save(a,longer)
@@ -123,7 +134,7 @@ export async function testHousehold() {
     const dry=cycle('dryer','More dry')
     await save(c,dry)
     await drain()
-    await mail(dry,'start')
+    await mail(dry,'start',[addresses[0]])
     recipients(a,b,d)
     now+=5000
     await save(c,{...dry,revision:2,outcome:'cancelled',closed:now})
@@ -133,7 +144,7 @@ export async function testHousehold() {
     recipients()
     now=longer.due+1000
     assert.equal(texts.length,0,'No texts for starts, cancelled timers or superseded deadlines')
-    await mail(longer,'finish')
+    await mail(longer,'finish',[addresses[0],addresses[3]])
     assert.equal(texts.length,1)
     assert.deepEqual(texts[0].phoneNumbers,numbers)
     assert.equal(texts[0].id,wash.id)
@@ -156,14 +167,29 @@ export async function testHousehold() {
     now+=92000
     assert.deepEqual(await clock(),[])
     recipients()
-    await save(a,cycle('freezer','Chill'))
+    const chill=cycle('freezer','Chill')
+    await save(a,chill)
     await drain()
     recipients(b,c)
     assert.equal(texts.length,1)
+    await mail(chill,'start',[addresses[0],addresses[3]])
+    const juneDry=cycle('dryer','More dry')
+    await save(b,juneDry)
+    await drain()
+    recipients(a,c)
+    await mail(juneDry,'start',[addresses[0],addresses[1]])
+    // Legacy unmapped mailbox array: old all-recipients behavior until deployment maps addresses to members.
+    env.HOUSEHOLD_MAILBOXES=JSON.stringify(addresses)
+    const legacyWash=cycle('washer','Warm wash')
+    await save(a,legacyWash)
+    await drain()
+    recipients(b,c)
+    await mail(legacyWash,'start',addresses)
     await home(a,'gateway',{disconnect:true})
     assert.equal((await list(a)).sms,false)
     console.log('PASS: owner-only SMSGate setup, sealed storage, exactly four completion-only recipients, no stale text or repeated delivery')
     console.log('PASS: household privacy, four invited phones, stale updates, cancellation, push and mail deduplication, competing empty actions and unlink')
+    console.log('PASS: email preferences — owner everyone, deployment own-only default, none, selected, invalid rejected, push unchanged')
   }finally{
     try{await drain()}finally{
       globalThis.fetch=originalFetch
