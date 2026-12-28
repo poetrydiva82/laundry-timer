@@ -25,7 +25,7 @@ Use Test now, then Test in 30 sec. Wait for the close prompt before closing the 
 
 ## Private household
 
-Open your personal invitation in your normal phone browser and choose Join household. Keep the link private. If you install the iPhone app separately and it doesn’t recognize you, use Timer history and Join household to paste your invitation code there too. Choose Notifications and Enable alerts on each phone. Use the member button to review household settings or disconnect.
+Open your personal invitation in your normal phone browser and choose Join household. Keep the link private. If you install the iPhone app separately and it doesn’t recognize you, use Timer history and Join household to paste your invitation code there too. Choose Notifications and Enable alerts on each phone. Use the member button to review household settings or disconnect. In My household, each member can also choose whose timers they get email notifications for: everyone's, only their own, selected people's, or none. That choice affects email only, not phone alerts or completion texts.
 
 The starting browser can extend or cancel a timer. Once it finishes, anyone in the household can tap Mark emptied or Moved to fridge on their dashboard. History records who started the timer and who took care of it. Unconnected browsers keep a separate local list of the 200 most recent closed timers. Earlier erased timers cannot be restored. Share previews show only the selected timer or the loaded list. Use the phone’s share sheet to send by Messages or email, or copy and paste into a draft. Sharing requires a deliberate action.
 

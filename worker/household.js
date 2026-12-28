@@ -4,6 +4,62 @@ const cycleColumns='cycle_id AS id,member,appliance,preset,started,due,revision,
 const readMembers=env=>JSON.parse(env.HOUSEHOLD_ACCESS || '{}')
 const isCurrent=(members,s)=>s && Object.hasOwn(members,s.member) && members[s.member]===s.invite_digest
 
+const emailModes=['none','own','selected','everyone']
+function normalizeEmailPreference(value,members){
+  if(typeof value==='string')value={mode:value}
+  if(!value||typeof value!=='object'||!emailModes.includes(value.mode))return null
+  const raw=value.sources===undefined?[]:value.sources
+  if(!Array.isArray(raw)||raw.length>64)return null
+  const sources=[]
+  for(const name of raw){
+    if(typeof name!=='string'||!Object.hasOwn(members,name))return null
+    if(!sources.includes(name))sources.push(name)
+  }
+  return {mode:value.mode,sources:value.mode==='selected'?sources:[]}
+}
+function emailDefaults(env,members){
+  let parsed={}
+  try{parsed=JSON.parse(env.HOUSEHOLD_EMAIL_DEFAULTS||'{}')}catch{return {}}
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return {}
+  const out={}
+  for(const [member,value] of Object.entries(parsed)){
+    const pref=Object.hasOwn(members,member)?normalizeEmailPreference(value,members):null
+    if(pref)out[member]=pref
+  }
+  return out
+}
+async function storedEmailPreferences(db,members){
+  try{
+    const rows=await statement(db,'SELECT member,mode,sources FROM household_email_preferences').all()
+    const out={}
+    for(const row of rows.results){
+      if(!Object.hasOwn(members,row.member))continue
+      let sources=[]
+      try{sources=JSON.parse(row.sources||'[]')}catch{sources=[]}
+      const pref=normalizeEmailPreference({mode:row.mode,sources},members)
+      if(pref)out[row.member]=pref
+    }
+    return out
+  }catch{return {}}
+}
+async function emailPreferenceFor(env,db,member,members){
+  const stored=await storedEmailPreferences(db,members)
+  return stored[member]||emailDefaults(env,members)[member]||{mode:'everyone',sources:[]}
+}
+function wantsTimerEmail(pref,recipient,starter){
+  if(pref.mode==='everyone')return true
+  if(pref.mode==='own')return recipient===starter
+  if(pref.mode==='selected')return pref.sources.includes(starter)
+  return false
+}
+function readMailboxes(env){
+  let parsed
+  try{parsed=JSON.parse(env.HOUSEHOLD_MAILBOXES||'null')}catch{return {legacy:[],mapped:[]}}
+  if(Array.isArray(parsed))return {legacy:parsed.filter(a=>typeof a==='string'&&a),mapped:[]}
+  if(parsed&&typeof parsed==='object')return {legacy:[],mapped:Object.entries(parsed).filter(([,a])=>typeof a==='string'&&a)}
+  return {legacy:[],mapped:[]}
+}
+
 async function householdAPI(env,ctx,action,device,data,vapid){
   const db=env.DB, now=Date.now()
   const members=readMembers(env)
@@ -18,7 +74,7 @@ async function householdAPI(env,ctx,action,device,data,vapid){
     if(!member)return problem('This invitation is invalid or has been replaced.',403)
     await statement(db,'INSERT INTO household_sessions(session_id,member,invite_digest,device,joined,notify) VALUES(?,?,?,?,?,?) ON CONFLICT(device) DO UPDATE SET session_id=excluded.session_id,member=excluded.member,invite_digest=excluded.invite_digest,joined=excluded.joined,notify=excluded.notify',
       sid,member,digest,device,now,data.notify===true?1:0).run()
-    return json({member,notify:data.notify===true})
+    return json({member,notify:data.notify===true,members:Object.keys(members),emailPreference:await emailPreferenceFor(env,db,member,members)})
   }
   const person=await statement(db,'SELECT * FROM household_sessions WHERE session_id=? AND device=?',sid,device).first()
   if(!isCurrent(members,person))return problem('This phone is no longer connected. Open your private invitation again.',401)
@@ -31,8 +87,20 @@ async function householdAPI(env,ctx,action,device,data,vapid){
     return json({ok:true})
   }
   if(action==='preferences'){
-    await statement(db,'UPDATE household_sessions SET notify=? WHERE session_id=?',data.notify===true?1:0,sid).run()
-    return json({ok:true})
+    let emailPreference
+    if(Object.hasOwn(data,'emailPreference')){
+      emailPreference=normalizeEmailPreference(data.emailPreference,members)
+      if(!emailPreference)return problem('Choose whose timers you want email notifications from.')
+    }
+    if(Object.hasOwn(data,'notify'))
+      await statement(db,'UPDATE household_sessions SET notify=? WHERE session_id=?',data.notify===true?1:0,sid).run()
+    if(emailPreference){
+      try{
+        await statement(db,'INSERT INTO household_email_preferences(member,mode,sources) VALUES(?,?,?) ON CONFLICT(member) DO UPDATE SET mode=excluded.mode,sources=excluded.sources',
+          person.member,emailPreference.mode,JSON.stringify(emailPreference.sources)).run()
+      }catch{return problem('Email preferences are not available yet. Please try again later.',503)}
+    }
+    return json({ok:true,emailPreference:emailPreference||await emailPreferenceFor(env,db,person.member,members)})
   }
   if(action==='board'){
     // The shared dashboard must include every unfinished or unemptied cycle regardless of history pagination.
@@ -41,7 +109,7 @@ async function householdAPI(env,ctx,action,device,data,vapid){
       statement(db,'SELECT at_ms FROM heartbeat WHERE name=?','clock').first(),
       statement(db,'SELECT 1 AS linked FROM devices WHERE id=?',device).first()
     ])
-    return json({now,member:person.member,notify:!!person.notify,linked:!!sub,clock:!!clock&&now-clock.at_ms<150000,
+    return json({now,member:person.member,notify:!!person.notify,members:Object.keys(members),emailPreference:await emailPreferenceFor(env,db,person.member,members),linked:!!sub,clock:!!clock&&now-clock.at_ms<150000,
       items:active.results.map(row=>({...row,mine:!!row.mine}))})
   }
   if(action==='due'){
@@ -64,7 +132,7 @@ async function householdAPI(env,ctx,action,device,data,vapid){
     const clock=await statement(db,'SELECT at_ms FROM heartbeat WHERE name=?','clock').first()
     const mail=await statement(db,'SELECT at_ms FROM heartbeat WHERE name=?','mail').first()
     const sms=await statement(db,'SELECT last_code FROM text_gateway WHERE owner=?','Owner').first()
-    return json({member:person.member,notify:!!person.notify,more:page.results.length>50,
+    return json({member:person.member,notify:!!person.notify,members:Object.keys(members),emailPreference:await emailPreferenceFor(env,db,person.member,members),more:page.results.length>50,
       sms:!sms?false:sms.last_code===null||sms.last_code>=200&&sms.last_code<300?'connected':'error',
       items:page.results.slice(0,50),clock:!!clock&&now-clock.at_ms<150000,mail:!!mail&&now-mail.at_ms<150000})
   }
@@ -147,13 +215,16 @@ async function householdPush(env,vapid,c,kind,to,now){
 async function dispatchHousehold(env,vapid,withMail){
   const db=env.DB,now=Date.now(),since=now-600000
   const notices=[]
-  const recipients=withMail&&env.HOUSEHOLD_MAILBOXES?JSON.parse(env.HOUSEHOLD_MAILBOXES):[]
-  if(recipients.length)await statement(db,"INSERT INTO heartbeat(name,at_ms) VALUES('mail',?) ON CONFLICT(name) DO UPDATE SET at_ms=excluded.at_ms",now).run()
+  const mailboxes=withMail?readMailboxes(env):{legacy:[],mapped:[]}
+  const mailCount=mailboxes.legacy.length+mailboxes.mapped.length
+  if(mailCount)await statement(db,"INSERT INTO heartbeat(name,at_ms) VALUES('mail',?) ON CONFLICT(name) DO UPDATE SET at_ms=excluded.at_ms",now).run()
   // A start has already happened when it is saved, even if the originating clock runs slightly fast.
   const recent=await statement(db,'SELECT * FROM household_cycles WHERE (started BETWEEN ? AND ?) OR (due BETWEEN ? AND ?) ORDER BY started DESC LIMIT 24',since,now+300000,since,now).all()
   if(!recent.results.length)return notices
   const phones=await statement(db,'SELECT s.* FROM household_sessions s JOIN devices d ON d.id=s.device WHERE s.notify=?',1).all()
   const members=readMembers(env)
+  const storedPrefs=mailboxes.mapped.length?await storedEmailPreferences(db,members):{}
+  const defaultPrefs=mailboxes.mapped.length?emailDefaults(env,members):{}
   const gateway=await statement(db,'SELECT * FROM text_gateway WHERE owner=?','Owner').first()
   for(const c of recent.results){
     for(const kind of ['start','finish']){
@@ -164,6 +235,12 @@ async function dispatchHousehold(env,vapid,withMail){
       const others=phones.results.filter(p=>isCurrent(members,p)&&p.device!==c.source&&p.joined<=at+2000)
       await Promise.all(others.map(to=>householdPush(env,vapid,c,kind,to,now)))
       if(gateway&&kind==='finish'&&at>=gateway.connected)await sendCompletionText(env,gateway,c,now)
+      // Legacy unmapped mailbox arrays keep the old all-recipients behavior until
+      // deployment converts HOUSEHOLD_MAILBOXES to a member-to-address object.
+      const recipients=mailboxes.legacy.length?mailboxes.legacy:
+        mailboxes.mapped.filter(([member])=>Object.hasOwn(members,member)&&
+          wantsTimerEmail(storedPrefs[member]||defaultPrefs[member]||{mode:'everyone',sources:[]},member,c.member))
+          .map(([,address])=>address)
       if(recipients.length && await claimHome(db,c,kind,'mail',now)){
         const msg=householdMessage(c,kind)
         notices.push({id:c.cycle_id,kind,at,recipients,subject:'Laundry Timer · '+msg.title,body:msg.body})

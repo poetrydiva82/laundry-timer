@@ -3,6 +3,7 @@ const timerHistory=(()=>{
   const localLimit=200
   const normCode=value=>value.trim().toLowerCase().replace(/[-\s]/g,'')
   let home,rows=[],more=false,loaded=false,syncError='',syncing=null,requestId=0,clock=false,mail=false,sms=false
+  let emailPref={mode:'everyone',sources:[]},householdMembers=[]
   let board=[],boardReady=false,boardError='',boardVersion=0,boardRequest=null,linked=false,skew=0
   const signalled=new Set()
   const homeTime=()=>Date.now()+skew
@@ -194,6 +195,8 @@ const timerHistory=(()=>{
       skew=Math.round(offset)
       board=result.items.filter(r=>(Object.hasOwn(BASE,r.appliance)||r.appliance==='sticker')&&!state.homeQueue?.[r.id])
       linked=result.linked;clock=result.clock;home.notify=result.notify
+      if(result.emailPreference)emailPref=result.emailPreference
+      if(Array.isArray(result.members))householdMembers=result.members
       boardReady=true;boardError=''
       let changed=false
       for(const [key,c] of Object.entries(state.cycles)){
@@ -268,6 +271,8 @@ const timerHistory=(()=>{
       if(seq!==requestId||!home)return
       if(home.member!==result.member){disconnect();return}
       home.notify=result.notify
+      if(result.emailPreference)emailPref=result.emailPreference
+      if(Array.isArray(result.members))householdMembers=result.members
       clock=result.clock;mail=result.mail;sms=result.sms
       if(!pending().length)syncError=''
       if(next)rows=rows.concat(result.items)
@@ -387,6 +392,8 @@ const timerHistory=(()=>{
       button.disabled=true
       try{
         const result=await api('join',{code:value,notify},{session})
+        if(result.emailPreference)emailPref=result.emailPreference
+        if(Array.isArray(result.members))householdMembers=result.members
         storeHome({member:result.member,session,notify})
         identity=result.member
         write('at-identity',identity)
@@ -401,8 +408,18 @@ const timerHistory=(()=>{
   function account(){
     if(!home)return
     refresh()
+    const memberNames=householdMembers.length?householdMembers:MEMBERS.filter(m=>m!=='Household')
+    const modeOption=(value,label)=>'<option value="'+value+'"'+(emailPref.mode===value?' selected':'')+'>'+label+'</option>'
     showModal('My household','<p>Connected as <strong>'+safe(home.member)+'</strong>. Your private invite links this browser to the household.</p>'+
-      '<label class="check-row"><input id="groupPush" type="checkbox" '+(home.notify?'checked':'')+'>Receive household start and finish alerts</label>'+
+      '<label class="check-row"><input id="groupPush" type="checkbox" '+(home.notify?'checked':'')+'>Receive household start and finish alerts on this phone</label>'+
+      '<fieldset class="email-prefs"><legend>Email notifications</legend>'+
+      '<label>Send me timer emails for<select id="emailMode">'+
+      modeOption('everyone','Everyone’s timers')+modeOption('own','Only timers I set')+
+      modeOption('selected','Selected people’s timers')+modeOption('none','No timer emails')+'</select></label>'+
+      '<div id="emailSources"'+(emailPref.mode==='selected'?'':' hidden')+'>'+
+      memberNames.map(m=>'<label class="check-row"><input type="checkbox" data-email-source="'+safe(m)+'"'+
+        (emailPref.sources?.includes(m)?' checked':'')+'>'+safe(m)+(m===home.member?' (me)':'')+'</label>').join('')+
+      '</div><p class="detail">Email only. Phone alerts and completion texts are separate.</p></fieldset>'+
       '<button id="pushSettings" class="soft">'+(alerts.connected()?'Notification settings':'Enable notifications')+'</button>'+
       '<dl><div><dt>Background check</dt><dd>'+(clock?'Active':'Pending')+'</dd></div><div><dt>Group email</dt><dd>'+(mail?'Connected':'Pending')+'</dd></div>'+
       '<div><dt>Completion texts</dt><dd>'+(sms==='error'?'Check SMSGate':sms?'Connected':'Pending')+'</dd></div></dl>'+
@@ -416,6 +433,21 @@ const timerHistory=(()=>{
       catch(e){input.checked=!input.checked;fail(e)}
       finally{input.disabled=false}
     }
+    const saveEmailPref=async()=>{
+      const prev=emailPref
+      const mode=$('#emailMode').value
+      let sources=[...modal.querySelectorAll('[data-email-source]:checked')].map(input=>input.dataset.emailSource)
+      if(mode==='selected'&&!sources.length)sources=[home.member]
+      $('#emailSources').hidden=mode!=='selected'
+      for(const input of modal.querySelectorAll('[data-email-source]'))input.checked=sources.includes(input.dataset.emailSource)
+      emailPref={mode,sources:mode==='selected'?sources:[]}
+      try{
+        const result=await api('preferences',{emailPreference:emailPref})
+        if(result.emailPreference)emailPref=result.emailPreference
+      }catch(e){emailPref=prev;fail(e);account()}
+    }
+    $('#emailMode').onchange=saveEmailPref
+    for(const input of modal.querySelectorAll('[data-email-source]'))input.onchange=saveEmailPref
     $('#pushSettings').onclick=()=>alerts.panel()
     if($('#smsSettings'))$('#smsSettings').onclick=()=>smsSetup()
     $('#backLog').onclick=panel
